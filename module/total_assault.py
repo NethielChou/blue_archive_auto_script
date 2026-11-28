@@ -27,13 +27,14 @@ MENU_TITLE_REGION = (860, 85, 1070, 112)    # OCR：总力战挑战券
 MENU_TICKET_REGION = (915, 105, 1010, 140)  # OCR：3/3
 DIFFICULTY_LIST_REGION = (660, 140, 1210, 660)
 DIFFICULTY_BUTTON_X = 1165                  # 每行右侧“入场”按钮 x
-ROW_BUTTON_OFFSET = 37                      # “入场”按钮中心相对难度名中心的偏移（1280 坐标）
+ROW_BUTTON_OFFSET = 37                      # （保留参考）“入场”按钮中心相对难度名中心的近似偏移
+SAFE_BUTTON_Y_MAX = 600                     # 入场按钮 y 上限：超过此值会压到右下角固定的“奖励信息”按钮
 DIFFICULTY_ROW_SCAN_Y = (150, 660)          # 黄色按钮扫描范围
 
 ROOM_DETAIL_TITLE_REGION = (500, 140, 900, 190)   # OCR：详细信息
 ROOM_PRACTICE_BUTTON = (808, 524)                 # 房间详情里的“模拟战”（蓝）
 ROOM_ENTER_BUTTON = (1013, 523)                   # 房间详情里的“入场”（黄）
-ROOM_QUICK_UNAVAILABLE_REGION = (700, 360, 1180, 430)   # OCR：每日通关1次后即可使用 / 开始快速战斗
+ROOM_QUICK_UNAVAILABLE_REGION = (700, 240, 1220, 440)   # OCR：覆盖整个快速战斗区（含“每日通关1次后即可使用”）
 ROOM_QUICK_START_BUTTON = (938, 395)              # “开始快速战斗”
 ROOM_QUICK_COUNT_REGION = (860, 285, 1080, 325)   # OCR：最小值/最大值数字
 ROOM_QUICK_PLUS = (1022, 300)                     # 快速战斗次数 +
@@ -48,7 +49,7 @@ TICKET_NOTICE_CONFIRM = (756, 496)                # 入场确认弹窗“确认�
 
 # 弹窗标识（有这些内容时不算“已在菜单”）
 ROOM_OPEN_REGION = (140, 145, 340, 200)           # “房间详情”标签
-POPUP_TITLE_REGION = (600, 130, 900, 205)         # “通知”/“详细信息”/“快速战斗完成”/“总力战结果”
+POPUP_TITLE_REGION = (300, 60, 1000, 220)         # “获得奖励！”/“总力战结果”/“通知”（覆盖标题+正文）
 
 # 结算后多层弹窗的确认按钮
 REWARD_POPUP_CONFIRM = (765, 659)                 # “获得奖励！”页确认
@@ -63,13 +64,14 @@ ACC_BUTTON = (1221, 621)                          # 倍速“>>>”
 QUICK_CONFIRM = (752, 495)                        # “是否使用总力战挑战券×N进行快速战斗？”确认
 QUICK_DONE_CONFIRM = (640, 502)                   # “快速战斗完成”确认
 QUICK_DONE_CONFIRM2 = (640, 573)                  # “快速战斗完成”详情页确认
+QUICK_REWARD_CONTINUE = (635, 641)                # “获得奖励！…点击继续”
 
 FORMATION_TITLE_REGION = (60, 5, 400, 50)    # OCR：总力战编队
 FORMATION_TAB_X = 82                        # 左侧部队 1~4 tab x
 FORMATION_TAB_Y = {1: 185, 2: 265, 3: 357, 4: 442}
 FORMATION_SORTIE_BUTTON = (1206, 653)       # 右下“出击”
 
-REWARD_POPUP_TITLE_REGION = (580, 100, 800, 150)   # OCR：总力战信息
+REWARD_POPUP_TITLE_REGION = (300, 60, 1000, 220)   # OCR：总力战信息
 REWARD_TAB_DETAIL = (875, 170)                     # 奖励详情（顶部右侧标签）
 REWARD_TAB_RANK_SUB = (239, 239)                   # 排名奖励（左侧子标签）
 REWARD_TAB_POINT_SUB = (242, 307)                  # 累计排名积分奖励（左侧子标签）
@@ -156,16 +158,21 @@ def _click(self, pos, wait=0.8):
     time.sleep(wait)
 
 
+POPUP_KEYWORDS = ("通知", "获得奖励", "总力战结果", "快速战斗完成", "详细信息", "房间详情")
+
+
 def _in_menu(self) -> bool:
     """是否停在总力战菜单（无房间详情、无弹窗）。
 
-    注意：房间详情/弹窗打开时，背景的“总力战挑战券”文字依然可 OCR 到，
-    所以必须显式排除这几类覆盖层，否则会误判为“已回到菜单”。
+    注意两点：
+    1. 房间详情/弹窗打开时，背景的“总力战挑战券”文字依然可 OCR 到；
+    2. 菜单页本身也会 OCR 出 “Battle Select” 等文字，
+       所以不能用“区域非空”判断弹窗，必须匹配弹窗关键词。
     """
-    if "房间详情" in _ocr_chinese(self, ROOM_OPEN_REGION):
+    if any(k in _ocr_chinese(self, ROOM_OPEN_REGION) for k in ("房间详情", "详细信息")):
         return False
-    popup = _ocr_chinese(self, POPUP_TITLE_REGION).strip()
-    if popup:
+    popup = _ocr_chinese(self, POPUP_TITLE_REGION)
+    if any(k in popup for k in POPUP_KEYWORDS):
         return False
     return "挑战券" in _ocr_chinese(self, MENU_TITLE_REGION)
 
@@ -220,40 +227,57 @@ def to_total_assault_menu(self, max_retry=3) -> bool:
 
 
 def get_tickets(self) -> int:
-    _screenshot(self)
-    text = _ocr_english(self, MENU_TICKET_REGION, candidates="0123456789/")
-    m = re.search(r"(\d)\s*/\s*(\d)", text)
-    if m:
-        return int(m.group(1))
-    m = re.search(r"(\d)", text)
-    if m:
-        return int(m.group(1))
-    self.logger.warning("挑战券数量识别失败，按 0 处理。OCR: " + repr(text))
-    return 0
+    """读取挑战券数量，返回 -1 表示识别失败（调用方应保守处理，不做消耗）"""
+    text = ""
+    for _ in range(0, 3):
+        _screenshot(self)
+        text = _ocr_english(self, MENU_TICKET_REGION, candidates="0123456789/")
+        m = re.search(r"([0-9])\s*/\s*([0-9])", text)
+        if m:
+            return int(m.group(1))
+        time.sleep(0.5)
+    self.logger.warning("挑战券数量识别失败（OCR: " + repr(text) + "），本轮不做消耗")
+    return -1
 
 
 # ---------------------------------------------------------------- 难度
 def _visible_rows(self):
-    """返回当前可见的难度行：[(difficulty_index, name_y, button_y, unlocked), ...]（1280 坐标）
+    """返回当前可见的难度行：[(difficulty_index, name_y, button_y or None, unlocked), ...]（1280 坐标）
 
-    难度卡片在列表中按固定行距排列，“入场”按钮中心稳定地比难度名中心低 ROW_BUTTON_OFFSET。
-    解锁状态用按钮颜色判断：黄色=已解锁，灰暗=未解锁。
+    关键：**必须用 OCR 找到“入场”文字的真实位置**，不能用“难度名 + 固定偏移”推算。
+    实测踩坑：列表底部的难度卡片，推算出的按钮位置会压在右下角固定的“奖励信息”按钮上，
+    导致点错按钮（打开了奖励弹窗而不是房间）。
+    未解锁时卡片显示“通关上一难度后解锁。”作为权威判据。
     """
-    rows = []
-    raw = _ocr_raw(self, DIFFICULTY_LIST_REGION, "en-us")
+    raw = _ocr_raw(self, DIFFICULTY_LIST_REGION, "zh-cn")
+    names = []      # (idx, name_y)
+    enter_ys = []   # “入场”文字的 y
+    locked_ys = []  # “通关上一难度后解锁”的 y
     for item in raw:
-        text = _norm(item.get("text", ""))
-        if not text:
+        t = item.get("text", "")
+        if not t:
             continue
+        center = _text_center(item, DIFFICULTY_LIST_REGION, self.ratio)
+        if not center:
+            continue
+        y = center[1]
+        norm = _norm(t)
         for idx, key in enumerate(DIFFICULTIES):
-            if text == DIFFICULTY_DISPLAY[key]:
-                center = _text_center(item, DIFFICULTY_LIST_REGION, self.ratio)
-                if center:
-                    name_y = center[1]
-                    button_y = name_y + ROW_BUTTON_OFFSET
-                    rows.append((idx, name_y, button_y,
-                                 _button_unlocked(self, DIFFICULTY_BUTTON_X, int(button_y))))
+            if norm == DIFFICULTY_DISPLAY[key]:
+                names.append((idx, y))
                 break
+        if "入场" in t:
+            enter_ys.append(y)
+        if "解锁" in t or "通关上" in t:
+            locked_ys.append(y)
+
+    rows = []
+    for idx, name_y in names:
+        # 与难度名配对最近的“入场”按钮（卡片内行距约 25~70）
+        candidates = [e for e in enter_ys if 15 < e - name_y < 80]
+        button_y = min(candidates) if candidates else None
+        locked = any(abs(y - name_y) < 80 for y in locked_ys)
+        rows.append((idx, name_y, button_y, not locked))
     rows.sort(key=lambda r: r[1])
     return rows
 
@@ -265,31 +289,45 @@ def _scroll_list(self, down=True):
         self.swipe(950, 330, 950, 600, duration=0.3, post_sleep_time=1.2)
 
 
-def find_difficulty(self, difficulty_key):
-    """定位目标难度：返回 ('ok', button_y) / ('locked', None) / ('not_found', None)"""
-    target = DIFFICULTIES.index(difficulty_key)
-    # 先滚到顶
-    for _ in range(0, 4):
-        _scroll_list(self, down=False)
+def find_difficulty(self, difficulty_key, max_try=10):
+    """定位目标难度：返回 ('ok', button_y) / ('locked', None) / ('not_found', None)
 
-    for attempt in range(0, 8):
+    必须拿到“入场”按钮的真实 y，且不能太靠页面底部（那里是固定的“奖励信息”按钮，
+    点下去会打开奖励弹窗）。若目标在列表底部导致按钮不可用，则滚动让它进入视野中部。
+    """
+    target = DIFFICULTIES.index(difficulty_key)
+
+    def _probe():
         _screenshot(self)
         rows = _visible_rows(self)
         for idx, name_y, button_y, unlocked in rows:
-            if idx == target:
-                return ("ok", button_y) if unlocked else ("locked", None)
-        # 没找到目标：判断方向
-        if not rows:
-            _scroll_list(self, down=True)
-            continue
-        visible_idx = [r[0] for r in rows]
-        if target > max(visible_idx):
-            _scroll_list(self, down=True)
-        elif target < min(visible_idx):
-            _scroll_list(self, down=False)
-        else:
-            # 目标在可见范围内但 OCR 没读到（可能被遮挡），轻微滚动再试
-            _scroll_list(self, down=True)
+            if idx != target:
+                continue
+            if not unlocked:
+                return ("locked", None)
+            if button_y is None or button_y > SAFE_BUTTON_Y_MAX:
+                return None       # 按钮不可见/太靠下，需要滚动
+            return ("ok", button_y)
+        return None
+
+    # 1) 当前视野
+    hit = _probe()
+    if hit:
+        return hit
+
+    # 2) 内容上移，让更靠下的卡片进入中部
+    for _ in range(0, max_try):
+        _scroll_list(self, down=True)
+        hit = _probe()
+        if hit:
+            return hit
+
+    # 3) 反向滚动兜底
+    for _ in range(0, max_try):
+        _scroll_list(self, down=False)
+        hit = _probe()
+        if hit:
+            return hit
     return "not_found", None
 
 
@@ -314,12 +352,17 @@ def open_room(self, difficulty_key):
 
 
 def quick_battle_available(self) -> bool:
-    """快速战斗是否可用：未通关时房间内会显示“每日通关1次后即可使用”"""
+    """快速战斗是否可用。
+
+    注意：“开始快速战斗”按钮始终存在（未解锁时是灰色），所以不能靠它判断。
+    真正的判据是房间内是否出现“每日通关1次后即可使用”。
+    """
     _screenshot(self)
     text = _ocr_chinese(self, ROOM_QUICK_UNAVAILABLE_REGION)
-    if "每日通关" in text or "通关1次" in text:
+    if "每日通关" in text or "通关1次" in text or "即可使用" in text:
+        self.logger.info("快速战斗未解锁（需当天通关该难度一次）")
         return False
-    return "开始快速战斗" in text or "快速战斗" in text
+    return "快速战斗" in text
 
 
 # ---------------------------------------------------------------- 战斗
@@ -439,28 +482,32 @@ def _set_auto_and_acc(self):
 
 
 def _confirm_fight_result(self, timeout=90):
-    """结算收尾：完成战斗 -> 获得奖励 -> 总力战结果，逐层确认直到回到菜单"""
+    """结算收尾：完成战斗 -> 获得奖励 -> 总力战结果，逐层确认直到回到菜单。
+
+    注意判断顺序必须是**流程倒序**：结算后续页面左上角仍显示“完成战斗”标题，
+    若先判断“完成战斗”会误判并点击无效位置（实测踩过）。
+    """
     start = time.time()
     while time.time() - start < timeout and self.flag_run:
         _screenshot(self)
         if _in_menu(self):
             return True
-        head = _ocr_chinese(self, RESULT_TITLE_REGION) + _ocr_chinese(self, POPUP_TITLE_REGION)
-        if "完成战斗" in head or "战斗失败" in head:
-            _click(self, RESULT_CONFIRM_BUTTON, 1.5)
-        elif "获得奖励" in head:
-            _click(self, REWARD_POPUP_CONFIRM, 1.5)
-        elif "总力战结果" in head:
+        popup = _ocr_chinese(self, POPUP_TITLE_REGION)
+        result_head = _ocr_chinese(self, RESULT_TITLE_REGION)
+        if "总力战结果" in popup:
             _click(self, RESULT_SUMMARY_CONFIRM, 1.5)
-        elif "快速战斗完成" in head:
+        elif "获得奖励" in popup:
+            _click(self, REWARD_POPUP_CONFIRM, 1.5)
+        elif "快速战斗完成" in popup:
             _click(self, QUICK_DONE_CONFIRM, 1.5)
             _click(self, QUICK_DONE_CONFIRM2, 1.5)
-        elif "通知" in head:
+        elif "通知" in popup:
             _click(self, QUICK_CONFIRM, 1.5)
+        elif "完成战斗" in result_head or "战斗失败" in result_head:
+            _click(self, RESULT_CONFIRM_BUTTON, 1.5)
         else:
-            # 未知弹窗：试几个通用确认位置
-            _click(self, (640, 565), 1.2)
-            _click(self, (765, 659), 1.2)
+            # 未知界面：按流程顺序试确认位置（少量、间隔长）
+            _click(self, RESULT_SUMMARY_CONFIRM, 1.5)
     _screenshot(self)
     if not _in_menu(self):
         to_total_assault_menu(self)
@@ -512,8 +559,8 @@ def do_quick_battle(self, tickets) -> bool:
     if not quick_battle_available(self):
         self.logger.warning("快速战斗尚未解锁（需要当天先通关 1 次本战）")
         return False
-    # 次数加到最大（默认通常为 1，逐次尝试到 tickets 次）
-    for _ in range(0, max(0, int(tickets) - 1)):
+    # 次数加到最大：游戏内单次有上限，点灰后无效；按券数点但不超过 6 次，剩余券由外层多轮补齐
+    for _ in range(0, min(max(0, int(tickets) - 1), 6)):
         _click(self, ROOM_QUICK_PLUS, 0.5)
     _click(self, ROOM_QUICK_START_BUTTON, 2.0)
 
@@ -524,18 +571,24 @@ def do_quick_battle(self, tickets) -> bool:
         if _in_menu(self):
             self.logger.info("快速战斗完成")
             return True
-        head = _ocr_chinese(self, POPUP_TITLE_REGION)
-        if "快速战斗完成" in head:
+        popup = _ocr_chinese(self, POPUP_TITLE_REGION)
+        if "快速战斗完成" in popup:
             _click(self, QUICK_DONE_CONFIRM, 1.5)
             _click(self, QUICK_DONE_CONFIRM2, 1.5)
             confirmed = True
-        elif "通知" in head or "挑战券" in _ocr_chinese(self, TICKET_NOTICE_REGION):
-            # “是否使用总力战挑战券×N进行快速战斗？”
+        elif "获得奖励" in popup:
+            # 扫荡奖励全屏展示页，底部“点击继续”
+            _click(self, QUICK_REWARD_CONTINUE, 2.0)
+            confirmed = True
+        elif "通知" in popup or "挑战券" in _ocr_chinese(self, TICKET_NOTICE_REGION):
             _click(self, QUICK_CONFIRM, 1.5)
         else:
             _click(self, QUICK_CONFIRM, 1.2)
+    _screenshot(self)
+    if _in_menu(self):
+        return True
     self.logger.warning("快速战斗结果未确认")
-    return confirmed and _in_menu(self)
+    return confirmed
 
 
 # ---------------------------------------------------------------- 奖励
@@ -599,7 +652,10 @@ def implement(self):
         return True
 
     tickets = get_tickets(self)
-    self.logger.info("当前挑战券: " + str(tickets))
+    self.logger.info("当前挑战券: " + (str(tickets) if tickets >= 0 else "识别失败"))
+    if tickets < 0:
+        self.logger.warning("无法识别挑战券数量，保守退出（不消耗任何券）")
+        return True
     if tickets <= 0:
         collect_rewards(self)
         return True
