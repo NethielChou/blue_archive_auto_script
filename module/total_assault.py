@@ -161,6 +161,12 @@ def _click(self, pos, wait=0.8):
 POPUP_KEYWORDS = ("通知", "获得奖励", "总力战结果", "快速战斗完成", "详细信息", "房间详情")
 
 
+def _in_room(self) -> bool:
+    """是否停在“房间详情”弹窗（难度详情页）"""
+    text = _ocr_chinese(self, ROOM_OPEN_REGION)
+    return "详细信息" in text or "房间详情" in text
+
+
 def _in_menu(self) -> bool:
     """是否停在总力战菜单（无房间详情、无弹窗）。
 
@@ -169,7 +175,7 @@ def _in_menu(self) -> bool:
     2. 菜单页本身也会 OCR 出 “Battle Select” 等文字，
        所以不能用“区域非空”判断弹窗，必须匹配弹窗关键词。
     """
-    if any(k in _ocr_chinese(self, ROOM_OPEN_REGION) for k in ("房间详情", "详细信息")):
+    if _in_room(self):
         return False
     popup = _ocr_chinese(self, POPUP_TITLE_REGION)
     if any(k in popup for k in POPUP_KEYWORDS):
@@ -227,15 +233,24 @@ def to_total_assault_menu(self, max_retry=3) -> bool:
 
 
 def get_tickets(self) -> int:
-    """读取挑战券数量，返回 -1 表示识别失败（调用方应保守处理，不做消耗）"""
+    """读取挑战券数量，返回 -1 表示识别失败（调用方应保守处理，不做消耗）
+
+    实测：单次 OCR 偶尔把 "3/3" 误读成 "8"，因此多次采样并校验 当前<=总数<=10，
+    再取多数的结果。券数是决定是否消耗的关键数据，宁可不做也不能错。
+    """
+    seen = []
     text = ""
     for _ in range(0, 3):
         _screenshot(self)
         text = _ocr_english(self, MENU_TICKET_REGION, candidates="0123456789/")
         m = re.search(r"([0-9])\s*/\s*([0-9])", text)
         if m:
-            return int(m.group(1))
-        time.sleep(0.5)
+            cur, total = int(m.group(1)), int(m.group(2))
+            if 0 <= cur <= total <= 10:
+                seen.append(cur)
+        time.sleep(0.4)
+    if seen:
+        return max(set(seen), key=seen.count)
     self.logger.warning("挑战券数量识别失败（OCR: " + repr(text) + "），本轮不做消耗")
     return -1
 
@@ -571,6 +586,21 @@ def do_quick_battle(self, tickets) -> bool:
         if _in_menu(self):
             self.logger.info("快速战斗完成")
             return True
+        # 扫荡结束后游戏通常回到“房间详情”页（不是菜单），此时也算完成
+        if _in_room(self):
+            self.logger.info("快速战斗完成（已返回房间详情）")
+            _click(self, ROOM_CLOSE, 1.2)
+            for _ in range(0, 3):
+                _screenshot(self)
+                if _in_menu(self):
+                    return True
+                time.sleep(0.8)
+            return True
+        # 防御：误入编队页时按返回，绝不在这里盲点
+        if "编队" in _ocr_chinese(self, FORMATION_TITLE_REGION):
+            self.logger.warning("误入编队页，返回上一级")
+            _click(self, MENU_BACK, 1.5)
+            continue
         popup = _ocr_chinese(self, POPUP_TITLE_REGION)
         if "快速战斗完成" in popup:
             _click(self, QUICK_DONE_CONFIRM, 1.5)
@@ -583,10 +613,14 @@ def do_quick_battle(self, tickets) -> bool:
         elif "通知" in popup or "挑战券" in _ocr_chinese(self, TICKET_NOTICE_REGION):
             _click(self, QUICK_CONFIRM, 1.5)
         else:
-            _click(self, QUICK_CONFIRM, 1.2)
+            # 未知界面：只等待，不盲点（盲点是 11-29 误入编队页卡死的原因）
+            time.sleep(1.2)
     _screenshot(self)
     if _in_menu(self):
         return True
+    if _in_room(self):
+        _click(self, ROOM_CLOSE, 1.2)
+        return _in_menu(self)
     self.logger.warning("快速战斗结果未确认")
     return confirmed
 
