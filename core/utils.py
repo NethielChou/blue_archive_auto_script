@@ -62,6 +62,33 @@ class Logger:
         handler1.setFormatter(formatter)
         self.logger.setLevel(logging.INFO)
         self.logger.addHandler(handler1)
+        # 日志同时落盘到 log/baas_YYYY-MM-DD.log（界面日志框关闭后无法回看）
+        try:
+            import os
+            log_dir = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "log"
+            )
+            os.makedirs(log_dir, exist_ok=True)
+            self.log_file = os.path.join(
+                log_dir, "baas_" + datetime.now().strftime("%Y-%m-%d") + ".log"
+            )
+        except Exception:
+            self.log_file = None
+
+    def _write_to_file(self, level: int, message: str) -> None:
+        """把日志追加写入文件；失败不影响主流程"""
+        if not getattr(self, "log_file", None) or level < 1 or level > 4:
+            return
+        try:
+            levels_str = ["INFO", "WARNING", "ERROR", "CRITICAL"]
+            line = (
+                "%-8s | %s | %s\n"
+                % (levels_str[level - 1], datetime.now().strftime("%Y-%m-%d %H:%M:%S"), message)
+            )
+            with open(self.log_file, "a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass
 
     def __out__(self, message: str, level: int = 1, raw_print=False) -> None:
         """
@@ -78,6 +105,7 @@ class Logger:
             self.logs += message
             if self.logger_signal:
                 self.logger_signal.emit(level, message)
+            self._write_to_file(level, message)
             return
 
         while len(logging.root.handlers) > 0:
@@ -95,6 +123,7 @@ class Logger:
                           f'{levels_str[level - 1]} |'
                           f' {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} |'
                           f' {escape(message)}[/]', soft_wrap=True)
+        self._write_to_file(level, message)
 
     def info(self, message: str) -> None:
         """
