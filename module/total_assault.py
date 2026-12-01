@@ -18,7 +18,7 @@ def implement(self):
     maxx_name = self.config.totalForceFightDifficulty
     self.logger.info("begin auto total assault highest difficulty: " + maxx_name)
     total_assault_difficulty_name_dict = {"NORMAL": 0, "HARD": 1, "VERYHARD": 2, "HARDCORE": 3, "EXTREME": 4,
-                                          "INSANE": 5, "TORMENT": 6}
+                                          "INSANE": 5, "TORMENT": 6, "LUNATIC": 7}
     maxx = total_assault_difficulty_name_dict[maxx_name]
     if judge_unfinished_fight(self):
         finish_existing_total_assault_task(self)
@@ -68,25 +68,38 @@ def find_button_y(self, y):
     for i in range(0, len(temp)):
         target_dict.setdefault(temp[i], 0)
         target_dict[temp[i]] += 1
-    while self.flag_run:
+
+    # 先检查当前视野
+    res = detect_level_y(self, target_dict)
+    if res != "NOT_FOUND":
+        return res
+
+    # 回到列表顶部（小步上滑），再从顶部小步下滑扫描。
+    # 注意：一次滑一屏会跳过中间难度（实测 EXTREME 被跳过），必须用小步长。
+    for _ in range(0, 8):
+        self.logger.info("SWIPE UPWARDS (small, to top)")
+        self.swipe(950, 300, 950, 560, duration=0.1, post_sleep_time=0.6)
+    self.latest_img_array = self.get_screenshot_array()
+
+    for _ in range(0, 20):
         res = detect_level_y(self, target_dict)
         if res != "NOT_FOUND":
             return res
-        self.logger.info("SWIPE DOWNWARDS")
-        self.swipe(950, 590, 950, 0, duration=0.1, post_sleep_time=1)
+        self.logger.info("SWIPE DOWNWARDS (small)")
+        self.swipe(950, 500, 950, 260, duration=0.1, post_sleep_time=0.6)
         self.latest_img_array = self.get_screenshot_array()
-        res = detect_level_y(self, target_dict)
-        if res != "NOT_FOUND":
-            return res
-        self.logger.info("SWIPE UPWARDS")
-        self.swipe(950, 168, 950, 720, duration=0.1, post_sleep_time=1)
-        self.latest_img_array = self.get_screenshot_array()
+    self.logger.warning("difficulty " + self.total_assault_difficulty_names[y] + " NOT FOUND after scan")
+    return "NOT_FOUND"
 
 
 def fight_difficulty_x(self, level, y_for_x=0):
     self.logger.info("start total force fight difficulty : " + self.total_assault_difficulty_names[level])
     if y_for_x == 0:
         y_for_x = find_button_y(self, level)
+    if y_for_x == "NOT_FOUND":
+        self.logger.error("cannot locate difficulty button, abort this difficulty")
+        to_total_assault(self, True)
+        return "NOT_FOUND"
     for i in range(0, 4):
         self.logger.info("choose formation : " + str(i + 1) + " and start fight")
         to_room_info(self, (1156, y_for_x if i == 0 else 219), True)
@@ -156,20 +169,25 @@ def total_assault_highest_difficulty_button_detection(self, maxx):
         for j in range(0, len(temp)):
             character_dict[i].setdefault(temp[j], 0)
             character_dict[i][temp[j]] += 1
-    for try_cnt in range(0, 3):
+    # 先看当前视野
+    res, button_detected = one_detect(self, button_detected, maxx, character_dict)
+    if res != "NOT_FOUND":
+        return res
+
+    # 回到列表顶部，再小步下滑扫描。
+    # 一次滑一屏会跳过中间难度（实测 EXTREME / INSANE 被整屏跳过），必须用小步长。
+    for _ in range(0, 8):
+        self.logger.info("SWIPE UPWARDS (small, to top)")
+        self.swipe(950, 300, 950, 560, duration=0.1, post_sleep_time=0.5)
+    self.latest_img_array = self.get_screenshot_array()
+
+    for _ in range(0, 20):
         res, button_detected = one_detect(self, button_detected, maxx, character_dict)
         if res != "NOT_FOUND":
             return res
-        self.logger.info("SWIPE DOWNWARDS")
-        self.swipe(950, 590, 950, 0, duration=0.1, post_sleep_time=1)
+        self.logger.info("SWIPE DOWNWARDS (small)")
+        self.swipe(950, 500, 950, 260, duration=0.1, post_sleep_time=0.5)
         self.latest_img_array = self.get_screenshot_array()
-        res, button_detected = one_detect(self, button_detected, maxx, character_dict)
-        if res != "NOT_FOUND":
-            return res
-        if try_cnt != 3:
-            self.logger.info("SWIPE UPWARDS")
-            self.swipe(950, 168, 950, 720, duration=0.1, post_sleep_time=1)
-            self.latest_img_array = self.get_screenshot_array()
     return "NOT_FOUND", 0
 
 
@@ -361,7 +379,19 @@ def one_detect(self, button_detected, maxx, character_dict):
                 button_detected[maximum_acc_index][temp] = True
                 t = total_assault_highest_difficulty_button_judgement(button_detected)
                 if isinstance(t, int):
-                    return (t, y[t]), button_detected
+                    # y 是本函数内的临时数组，t 可能是之前几次 one_detect 检测到的难度
+                    # （滚动后已不在当前视野），此时 y[t] 为 0，需要重新定位；
+                    # 找不到就返回 0，由 fight_difficulty_x 走 find_button_y 兜底扫描。
+                    if y[t] == 0:
+                        for j2 in range(0, len(ocr_res)):
+                            text2 = ocr_res[j2]["text"].lower()
+                            d2 = {}
+                            for ch in text2:
+                                d2[ch] = d2.get(ch, 0) + 1
+                            if calc_acc(character_dict[t], d2) > 0.8:
+                                y[t] = int(ocr_res[j2]["position"][3][1] / self.ratio) + region[1]
+                                break
+                    return (t, int(y[t])), button_detected
     return "NOT_FOUND", button_detected
 
 

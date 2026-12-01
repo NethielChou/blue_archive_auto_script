@@ -103,7 +103,8 @@ class Baas_thread:
         self.logger = utils.Logger(logger_signal)
         self.last_refresh_u2_time = 0
         self.latest_img_array = None
-        self.total_assault_difficulty_names = ["NORMAL", "HARD", "VERYHARD", "HARDCORE", "EXTREME", "INSANE", "TORMENT"]
+        self.total_assault_difficulty_names = ["NORMAL", "HARD", "VERYHARD", "HARDCORE", "EXTREME", "INSANE",
+                                               "TORMENT", "LUNATIC"]
         self.button_signal = button_signal
         self.update_signal = update_signal
         self.exit_signal = exit_signal
