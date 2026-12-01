@@ -1,3 +1,4 @@
+import json
 import time
 
 import numpy as np
@@ -7,8 +8,6 @@ from module import main_story
 
 
 def implement(self):
-    self.logger.info("Total Assault is Disabled")
-    return True
     self.to_main_page()
     to_total_assault(self, True)
     tickets = get_total_assault_tickets(self)
@@ -24,6 +23,9 @@ def implement(self):
     if judge_unfinished_fight(self):
         finish_existing_total_assault_task(self)
     pri_total_assault, y = total_assault_highest_difficulty_button_detection(self, maxx)
+    if pri_total_assault == "NOT_FOUND":
+        self.logger.error("无法检测难度解锁状态，本轮停止（不消耗挑战券）")
+        return True
     res = fight_difficulty_x(self, pri_total_assault, y)
     max_sweepable = -1
     if res == "NO_TICKETS":
@@ -168,6 +170,7 @@ def total_assault_highest_difficulty_button_detection(self, maxx):
             self.logger.info("SWIPE UPWARDS")
             self.swipe(950, 168, 950, 720, duration=0.1, post_sleep_time=1)
             self.latest_img_array = self.get_screenshot_array()
+    return "NOT_FOUND", 0
 
 
 def judge_unfinished_fight(self):
@@ -273,15 +276,15 @@ def judge_formation_usable(self):
         'JP': ['参', '加', '不', '可'],
     }
     mode = {
-        'CN': 'CN',
-        'Global': 'Global',
-        'JP': 'CN',
+        'CN': 'zh-cn',
+        'Global': 'en-us',
+        'JP': 'ja-jp',
     }
     for k in range(0, 3):
         time.sleep(1)
         self.latest_img_array = self.get_screenshot_array()
         for region in regions:
-            ocr_res = self.ocr.get_region_res(self.latest_img_array, region, mode[self.server], self.ratio)
+            ocr_res = self.ocr.get_region_res(self, region, mode[self.server])
             cnt = 0
             for j in range(0, len(ocr_res)):
                 if ocr_res[j].lower() in word[self.server]:
@@ -293,8 +296,8 @@ def judge_formation_usable(self):
 
 def get_total_assault_tickets(self):
     region = (943, 111, 979, 135)
-    res = self.ocr.get_region_res(self.latest_img_array, region, 'Global', self.ratio)
-    if res[0].isdigit():
+    res = self.ocr.get_region_res(self, region, 'en-us')
+    if res and res[0].isdigit():
         return int(res[0])
     return 3
 
@@ -313,11 +316,26 @@ def calc_acc(dict1, dict2):
     return judge / cnt
 
 
+def _ocr_items(self, region, language="en-us"):
+    """统一取 OCR 结果列表（get_region_raw_res 现返回 JSON 字符串）"""
+    raw = self.ocr.get_region_raw_res(self.latest_img_array, region, language, self.ratio)
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return []
+    else:
+        data = raw
+    if isinstance(data, dict):
+        return data.get("text_list") or []
+    return data or []
+
+
 def one_detect(self, button_detected, maxx, character_dict):
     name = ["BRIGHT", "GREY"]
     region = (661, 161, 833, 608)
     y = np.zeros(len(self.total_assault_difficulty_names), dtype=int)
-    ocr_res = self.ocr.get_region_raw_res(self.latest_img_array, region, "Global", self.ratio)
+    ocr_res = _ocr_items(self, region)
     for i in range(0, len(button_detected)):
         if button_detected[i].any():
             continue
@@ -360,7 +378,7 @@ def give_up_current_fight(self):
 
 def detect_level_y(self, target_dict):
     region = (661, 161, 833, 608)
-    ocr_res = self.ocr.get_region_raw_res(self.latest_img_array, region, "Global", self.ratio)
+    ocr_res = _ocr_items(self, region)
     for i in range(0, len(ocr_res)):
         temp = ocr_res[i]["text"].lower()
         ocr_dict = {}
@@ -369,7 +387,7 @@ def detect_level_y(self, target_dict):
             ocr_dict[temp[j]] += 1
         acc = calc_acc(target_dict, ocr_dict)
         if acc > 0.8:
-            return int(ocr_res[i]["position"][3][1]) + region[1]
+            return int(ocr_res[i]["position"][3][1] / self.ratio) + region[1]
     return "NOT_FOUND"
 
 
