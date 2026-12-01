@@ -92,32 +92,130 @@ def find_button_y(self, y):
     return "NOT_FOUND"
 
 
-def fight_difficulty_x(self, level, y_for_x=0):
-    self.logger.info("start total force fight difficulty : " + self.total_assault_difficulty_names[level])
+def _is_battle_end_dialog(self):
+    """当前是否弹出「是否结束战斗？/是否结束模拟战？」确认框"""
+    items = _ocr_items(self, (400, 300, 900, 370), "zh-cn")
+    text = "".join(it.get("text", "") for it in items)
+    return "是否结束" in text
+
+
+def _room_entry_pos(self, practice=False):
+    """房间详情页里「进入编队」该点哪个按钮。
+
+    - 已有一场进行中（上次中断/车轮战打到一半）：显示「再次入场」-> (1012,524)
+    - 全新房间：本战点「入场」(1019,524)，模拟战点「模拟战」(808,524)
+    """
+    items = _ocr_items(self, (900, 450, 1100, 580), "zh-cn")
+    text = "".join(it.get("text", "") for it in items)
+    if "再次入场" in text:
+        return (1012, 524)
+    return (808, 524) if practice else (1019, 524)
+
+
+def handle_battle_end_dialog(self, keep_fighting=True):
+    """处理战败后的收尾界面（实测顺序）：
+
+    1. 「战败」结算页 -> 点「确认」(742,677)
+    2. 首次战败会弹「提示！」教学页 -> 再点「确认」(742,677)
+    3. 若出现「是否结束战斗？」弹窗 -> 车轮战点「取消」(513,505) 留在房间；
+       不再继续时点「确认」(766,503)
+    4. 加载后回到总力战菜单，战斗仍进行中（BOSS 血量保留），
+       菜单难度行显示「再次入场」，可换队继续。
+    """
+    for _ in range(0, 8):
+        time.sleep(1.2)
+        self.update_screenshot_array()
+        if _is_battle_end_dialog(self):
+            pos = (513, 505) if keep_fighting else (766, 503)
+            self.logger.info(
+                ("KEEP " if keep_fighting else "END ") + "ongoing battle (answer end dialog)"
+            )
+            self.click(pos[0], pos[1], wait_over=True)
+            continue
+        # 教学页「提示！」（战败机制说明，仅首次出现）
+        items = _ocr_items(self, (300, 100, 900, 320), "zh-cn")
+        text = "".join(it.get("text", "") for it in items)
+        if "提示" in text:
+            self.logger.info("dismiss battle defeat tip")
+            self.click(742, 677, wait_over=True)
+            continue
+        break
+    return True
+
+
+def fight_difficulty_x(self, level, y_for_x=0, practice=False):
+    """打指定难度，按队伍 1~4 车轮战：每队失败就换下一队，任一队胜利即返回 WIN。
+
+    总力战机制（实测）：
+    - 一队战斗失败后弹「是否结束战斗？」，点「取消」可留在房间，BOSS 血量累积
+    - 房间详情页此时显示「再次入场」，点它换下一队继续打同一场
+    - 只有最后一队也失败才点「确认」结束整场
+
+    practice=True 时进入「模拟战」而不是本战（不消耗挑战券、不解锁快速战斗），
+    用于零消耗验证车轮战与失败流程。
+    """
+    self.logger.info(
+        "start total force fight difficulty : " + self.total_assault_difficulty_names[level]
+        + (" [PRACTICE]" if practice else "")
+    )
     if y_for_x == 0:
         y_for_x = find_button_y(self, level)
     if y_for_x == "NOT_FOUND":
         self.logger.error("cannot locate difficulty button, abort this difficulty")
         to_total_assault(self, True)
         return "NOT_FOUND"
+    # 失败后继续：房间详情页点「再次入场」(1012,524)
+    re_enter = (1012, 524)
     for i in range(0, 4):
         self.logger.info("choose formation : " + str(i + 1) + " and start fight")
-        to_room_info(self, (1156, y_for_x if i == 0 else 219), True)
-        res = to_formation_edit_i(self, i, (1019, 524), True)
+        to_room_info(self, (1156, y_for_x), True)
+        # 动态判断按钮：进行中的战斗只有「再次入场」，没有「模拟战/入场」
+        entry = re_enter if i > 0 else _room_entry_pos(self, practice)
+        res = to_formation_edit_i(self, i, entry, True)
         if res == "total_assault_inadequate-ticket":
             self.logger.warning("TICKET INADEQUATE QUIT auto total assault")
             to_total_assault(self, True)
             return "NO_TICKETS"
+        if res == "NOT_FOUND":
+            self.logger.warning("formation " + str(i + 1) + " unavailable, try next")
+            to_total_assault(self, True)
+            continue
+        # 车轮战关键：该队可能已在本场出战过（角色躺下 -> 编队页显示「无法作战」），
+        # 此时出击按钮点了没反应，必须先检测并跳过，否则会死循环。
+        if not judge_formation_usable(self):
+            self.logger.warning("formation " + str(i + 1) + " UNUSABLE (already fought?), skip")
+            # 用左上角返回箭头退回房间；注意不能走 to_total_assault，
+            # 它经过 total_assault_edit-force 时会点 (1159,654)（出击按钮）。
+            self.click(80, 50, wait_over=True)
+            time.sleep(1.5)
+            continue
         enter_fight(self)
         main_story.auto_fight(self, True if i == 0 else False)
         res = get_fight_result(self)
-        to_total_assault(self, True)
-        if res == "total_assault_battle-lost-confirm":
-            self.logger.info("total force fight attempt " + str(i + 1) + " FAILED")
         if res == "total_assault_battle-win-confirm":
-            self.logger.info("total assault auto fight SUCCEEDED")
+            self.logger.info("total assault auto fight SUCCEEDED with formation " + str(i + 1))
+            to_total_assault(self, True)
             return "WIN"
-    self.logger.info("4 attempts ALL FAILED")
+        if res == "total_assault_battle-lost-confirm":
+            # 战败：先点掉战败结算页的「确认」（新 UI 在 742,677）
+            self.logger.warning("attempt " + str(i + 1) + " FAILED")
+            self.click(742, 677, wait_over=True)
+            time.sleep(2.0)
+            if i < 3:
+                # 还有队伍：处理可能的结束弹窗/教学页，然后下一队再次入场
+                self.logger.warning("keep the battle and try formation " + str(i + 2))
+                handle_battle_end_dialog(self, keep_fighting=True)
+            else:
+                self.logger.warning("4 attempts ALL FAILED, end the battle")
+                handle_battle_end_dialog(self, keep_fighting=False)
+                to_total_assault(self, True)
+                return "LOSE"
+        else:
+            # 未知结果：保守结束
+            self.logger.warning("unknown fight result, abort")
+            handle_battle_end_dialog(self, keep_fighting=False)
+            to_total_assault(self, True)
+            return "LOSE"
     return "LOSE"
 
 
@@ -287,7 +385,9 @@ def to_formation_edit_i(self, i, lo, skip_first_screenshot=False):
 
 
 def judge_formation_usable(self):
-    regions = [(223, 432, 1087, 461), (283, 674, 376, 696), (634, 674, 727, 696)]
+    # 新 UI 的「无法作战」分别出现在角色脚下：横排 4 个 y≈432-470，
+    # 底部替补 2 个 y≈675-701。旧区域只覆盖到 y=461，会漏掉下半部分。
+    regions = [(223, 420, 1087, 478), (283, 665, 376, 705), (634, 665, 727, 705)]
     word = {
         'CN': ['无', '法', '作', '战'],
         'Global': ['u', 'n', 'u', 's', 'a', 'b', 'l', 'e'],
