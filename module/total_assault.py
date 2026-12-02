@@ -564,6 +564,13 @@ def confirm_fight_result(self, timeout=90):
             self.click(*RESULT_SUMMARY_CONFIRM, wait_over=True)
         time.sleep(1.5)
     self.update_screenshot_array()
+    if baas_image.compare_image(self, "total_assault_menu"):
+        return True
+    # 兜底：个别新页面的确认点击可能不响应，用返回键强制关闭。
+    # 奖励在打开页面时已入账，跳过页面不会丢奖励，但绝不能把流程卡死。
+    self.logger.warning("result screen confirm failed, fall back to back key")
+    dismiss_popups(self)
+    self.update_screenshot_array()
     return baas_image.compare_image(self, "total_assault_menu")
 
 
