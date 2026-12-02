@@ -42,8 +42,15 @@ def implement(self):
                 max_sweepable = pri_total_assault
 
         while res == "LOSE" and pri_total_assault >= 0 and tickets > 0 and self.flag_run:
-            give_up_current_fight(self)
+            # 4 队全败时 fight_difficulty_x 已经结束该场战斗并取回保底奖励，
+            # 这里不能再调 give_up_current_fight（找不到进行中的战斗会卡住），
+            # 直接降一级重新开一场。
+            self.logger.warning(
+                "difficulty " + self.total_assault_difficulty_names[pri_total_assault] + " failed, fall back one tier"
+            )
             pri_total_assault -= 1
+            if pri_total_assault < 0:
+                break
             res = fight_difficulty_x(self, pri_total_assault)
             if res == "WIN":
                 max_sweepable = pri_total_assault
@@ -356,8 +363,46 @@ def to_total_assault(self, skip_first_screenshot):
     picture.co_detect(self, None, rgb_possibles, img_ends, img_possibles, skip_first_screenshot)
 
 
+def _find_reenter_pos(self):
+    """菜单上「再次入场」按钮的位置（有进行中战斗时出现）。
+
+    进行中的总力战在菜单里把该难度的「入场」换成了浅蓝色的「再次入场」，
+    OCR 读不出该按钮文字（浅蓝底白字对比度低），改用模板搜索。
+    返回 1280 基准坐标（按钮中心），找不到返回 None。
+    """
+    from core import image as baas_image
+    from core import position
+    name = "total_assault_reenter-button"
+    # 只在菜单页搜索：房间详情页也有「再次入场」（进编队用的），不能混用
+    if not baas_image.compare_image(self, "total_assault_menu"):
+        return None
+    # 先滚回列表顶部：进行中的战斗行在初始位置可见，
+    # 但 find_button_y 扫描难度时可能把列表滚走（实测会滚到 VeryHard/Hardcore/Insane）。
+    for _ in range(0, 6):
+        self.swipe(950, 300, 950, 560, duration=0.1, post_sleep_time=0.35)
+    self.update_screenshot_array()
+    try:
+        res = baas_image.search_in_area(
+            self, name, area=(760, 150, 1280, 700), threshold=0.75
+        )
+    except Exception as e:
+        self.logger.warning("reenter button search failed: " + str(e))
+        return None
+    if not res:
+        return None
+    x, y = res
+    tpl = position.image_dic[self.identifier][name]
+    return (x + tpl.shape[1] / 2, y + tpl.shape[0] / 2)
+
+
 def to_room_info(self, lo, skip_first_screenshot):
-    img_possibles = {"total_assault_menu": lo}
+    # 有进行中的战斗时，菜单上的「再次入场」才是正确入口
+    self.update_screenshot_array()   # 模板搜索必须用最新截图
+    reenter = _find_reenter_pos(self)
+    click_pos = reenter if reenter is not None else lo
+    if reenter is not None:
+        self.logger.info("battle in progress, click 再次入场 @ (%.0f,%.0f)" % reenter)
+    img_possibles = {"total_assault_menu": click_pos}
     img_ends = "total_assault_room-info"
     picture.co_detect(self, None, None, img_ends, img_possibles, skip_first_screenshot)
 
