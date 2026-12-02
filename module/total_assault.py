@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 from core import color, picture
+from core import image as baas_image
 from module import main_story
 
 
@@ -338,7 +339,26 @@ def judge_and_collect_reward(self):
     self.click(1054, 580, duration=1, wait_over=True)
 
 
+def _is_result_screen(self):
+    """当前是否在战斗结算/奖励页（完成战斗/总力战结果/获得奖励/快速战斗完成）"""
+    self.update_screenshot_array()
+    popup = _region_text(self, POPUP_TITLE_REGION)
+    if any(k in popup for k in ("总力战结果", "获得奖励", "快速战斗完成")):
+        return True
+    result_head = _region_text(self, RESULT_TITLE_REGION)
+    return "完成战斗" in result_head or "战斗失败" in result_head
+
+
 def to_total_assault(self, skip_first_screenshot):
+    # 结算/奖励页：用 OCR 逐层点击确认回菜单（12-01 实机验证过的倒序逻辑）。
+    # 这些页面的「确认」如果只点一次可能因动画未响应，OCR 循环会反复尝试。
+    self.update_screenshot_array()
+    if _is_result_screen(self):
+        self.logger.info("detected battle result screen, confirm layers via OCR")
+        confirm_fight_result(self)
+        return
+    # 兜底：其它已识别弹窗用返回键关闭，避免 co_detect 卡死
+    dismiss_popups(self)
     rgb_possibles = {"main_page": (1193, 572)}
     totalAssaultIconLocation = {
         'CN': (922, 447),
@@ -492,6 +512,103 @@ def _ocr_items(self, region, language="en-us"):
     if isinstance(data, dict):
         return data.get("text_list") or []
     return data or []
+
+
+# 这些页面对 adb tap 的「确认」无响应（实测），但可按返回键关闭；
+# 奖励在打开页面时已经结算，跳过页面不会丢奖励。
+_POPUP_KEYWORDS = ("总力战结果", "获得奖励", "快速战斗完成",
+                   "是否使用总力战挑战券", "是否放弃")
+
+# 结算收尾相关（坐标取自 2026-12-01 实机验证通过的版本）
+RESULT_SUMMARY_CONFIRM = (640, 565)
+REWARD_POPUP_CONFIRM = (765, 659)
+RESULT_CONFIRM_BUTTON = (1180, 657)
+QUICK_DONE_CONFIRM = (640, 502)
+QUICK_DONE_CONFIRM2 = (640, 573)
+QUICK_CONFIRM = (752, 495)
+POPUP_TITLE_REGION = (300, 60, 1000, 220)
+RESULT_TITLE_REGION = (500, 90, 780, 140)
+
+
+def _region_text(self, region, language="zh-cn"):
+    items = _ocr_items(self, region, language)
+    return "".join(it.get("text", "") for it in items)
+
+
+def confirm_fight_result(self, timeout=90):
+    """结算收尾：完成战斗 -> 获得奖励 -> 总力战结果，逐层确认直到回到菜单。
+
+    移植自 2026-12-01 实机验证通过的版本。判断顺序必须是**流程倒序**
+    （后续页面左上角仍显示前一层标题，正序会误判并点无效位置）。
+    """
+    start = time.time()
+    while time.time() - start < timeout and getattr(self, "flag_run", True):
+        self.update_screenshot_array()
+        if baas_image.compare_image(self, "total_assault_menu"):
+            return True
+        popup = _region_text(self, POPUP_TITLE_REGION)
+        result_head = _region_text(self, RESULT_TITLE_REGION)
+        if "总力战结果" in popup:
+            self.click(*RESULT_SUMMARY_CONFIRM, wait_over=True)
+        elif "获得奖励" in popup:
+            self.click(*REWARD_POPUP_CONFIRM, wait_over=True)
+        elif "快速战斗完成" in popup:
+            self.click(*QUICK_DONE_CONFIRM, wait_over=True)
+            self.click(*QUICK_DONE_CONFIRM2, wait_over=True)
+        elif "通知" in popup:
+            self.click(*QUICK_CONFIRM, wait_over=True)
+        elif "完成战斗" in result_head or "战斗失败" in result_head:
+            self.click(*RESULT_CONFIRM_BUTTON, wait_over=True)
+        else:
+            # 未知界面：按流程顺序试确认位置（少量、间隔长）
+            self.click(*RESULT_SUMMARY_CONFIRM, wait_over=True)
+        time.sleep(1.5)
+    self.update_screenshot_array()
+    return baas_image.compare_image(self, "total_assault_menu")
+
+
+def _screen_popup_keyword(self):
+    """OCR 检测当前屏幕是否有已知弹窗/奖励页，返回命中的关键词或 None"""
+    items = _ocr_items(self, (300, 60, 1060, 430), "zh-cn")
+    text = "".join(it.get("text", "") for it in items)
+    for kw in _POPUP_KEYWORDS:
+        if kw in text:
+            return kw
+    return None
+
+
+def dismiss_popups(self, max_round=8):
+    """关闭已知弹窗/奖励页（返回键），避免流程卡在确认页。
+
+    实测：「获得奖励」「快速战斗完成」「总力战结果」等页面的确认按钮
+    对 adb tap 不响应，但返回键可关闭；页面打开时奖励已入账。
+    """
+    self.update_screenshot_array()
+    for _ in range(0, max_round):
+        kw = _screen_popup_keyword(self)
+        if kw is None:
+            return True
+        self.logger.info("dismiss popup: " + kw)
+        pressed = False
+        u2 = getattr(self, "u2", None)
+        if u2 is not None:
+            try:
+                u2.keyevent(4)
+                pressed = True
+            except Exception:
+                pass
+        if not pressed:
+            try:
+                self.connection.keyevent(4)
+                pressed = True
+            except Exception:
+                pass
+        if not pressed:
+            self.logger.warning("no back-key method available; stop dismissing popups")
+            return False
+        time.sleep(1.5)
+        self.update_screenshot_array()
+    return False
 
 
 def one_detect(self, button_detected, maxx, character_dict):
